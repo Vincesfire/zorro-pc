@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zorro — Édition 3D (Three.js)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #140818; font-family: system-ui, -apple-system, sans-serif;
+    }
+    #c { display: block; width: 100%; height: 100%; cursor: crosshair; }
+
+    #hud {
+      position: fixed; inset: 0; pointer-events: none;
+      display: flex; flex-direction: column; justify-content: space-between;
+      padding: 20px 28px; z-index: 10;
+    }
+    .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    .stats { display: flex; gap: 12px; }
+    .card {
+      background: rgba(255, 248, 235, 0.94); border: 3px solid #8c2d19;
+      border-radius: 12px; padding: 8px 18px; font-weight: 900; font-size: 18px;
+      color: #451a03; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+      font-variant-numeric: tabular-nums;
+    }
+    .card.meta { font-size: 13px; background: rgba(18, 9, 20, 0.78); color: #fde68a; border-color: #d97706; }
+
+    .controls-hint {
+      align-self: center; background: rgba(18, 9, 20, 0.78);
+      border: 1.5px solid rgba(254, 240, 138, 0.45); border-radius: 999px;
+      padding: 8px 20px; font-size: 13px; font-weight: 600; color: #fef3c7;
+      letter-spacing: 0.3px; backdrop-filter: blur(6px);
+    }
+    kbd {
+      background: #fffbeb; color: #451a03; border-radius: 4px;
+      padding: 2px 6px; font-size: 11px; font-weight: 900; margin: 0 2px;
+      box-shadow: 0 2px 0 #b45309;
+    }
+
+    .overlay {
+      position: fixed; inset: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(12, 6, 15, 0.78); backdrop-filter: blur(6px);
+    }
+    .overlay.hidden { display: none; }
+    .panel {
+      width: 100%; max-width: 440px; background: #fffbeb;
+      border: 4px solid #8c2d19; border-radius: 22px; padding: 28px;
+      text-align: center; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+    }
+    .panel h1 { font-size: 28px; color: #7c2d19; letter-spacing: 1px; }
+    .panel p { margin-top: 10px; font-size: 14px; color: #57534e; line-height: 1.5; }
+    .start {
+      width: 100%; margin-top: 18px; padding: 14px; border: 0; border-radius: 12px;
+      font-size: 17px; font-weight: 900; color: #fff; cursor: pointer;
+      background: linear-gradient(135deg, #a61c1c, #d97706);
+      transition: transform 0.12s ease, filter 0.12s ease;
+    }
+    .start:hover { filter: brightness(1.1); transform: translateY(-1px); }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div id="hud">
+    <div class="top">
+      <div class="stats">
+        <div class="card">PTS <span id="pts">0</span></div>
+        <div class="card"><span id="dst">0 m</span></div>
+        <div class="card">VIT <span id="spd">100%</span></div>
+      </div>
+      <div class="card meta" id="fps">60 FPS</div>
+    </div>
+
+    <div class="controls-hint">
+      <kbd>←</kbd><kbd>→</kbd> / <kbd>Q</kbd><kbd>D</kbd> / <kbd>A</kbd><kbd>D</kbd> Diriger ·
+      <kbd>Espace</kbd> / <kbd>↑</kbd> / Clic droit : Sauter ·
+      <kbd>F</kbd> / <kbd>Maj</kbd> / Clic gauche : Fouet
+    </div>
+  </div>
+
+  <div class="overlay" id="startOverlay">
+    <div class="panel">
+      <h1 id="titleTxt">ZORRO — 3D CRÉPUSCULE</h1>
+      <p id="subTxt">Rendu GPU Three.js avec ombres temps réel, canyon et animation articulée.</p>
+      <button id="startBtn" class="start" type="button">En selle ! (Entrée)</button>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    const canvas = document.getElementById('c');
+    const overlay = document.getElementById('startOverlay');
+    const titleTxt = document.getElementById('titleTxt');
+    const subTxt = document.getElementById('subTxt');
+    const ptsEl = document.getElementById('pts');
+    const dstEl = document.getElementById('dst');
+    const spdEl = document.getElementById('spd');
+    const fpsEl = document.getElementById('fps');
+
+    // Renderer GPU
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+
+    // Scène & brouillard crépusculaire
+    const scene = new THREE.Scene();
+    const skyColor = new THREE.Color(0x5b1d38);
+    scene.background = skyColor;
+    scene.fog = new THREE.FogExp2(0x7c2d28, 0.014);
+
+    // Caméra
+    const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 220);
+    camera.position.set(0, 4.4, 9.5);
+    camera.lookAt(0, 1.4, -18);
+
+    // Lumières
+    const hemi = new THREE.HemisphereLight(0xffedd5, 0x3b1219, 0.9);
+    scene.add(hemi);
+
+    const sunLight = new THREE.DirectionalLight(0xfdba74, 2.4);
+    sunLight.position.set(14, 16, -35);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.near = 2;
+    sunLight.shadow.camera.far = 95;
+    const d = 22;
+    sunLight.shadow.camera.left = -d;
+    sunLight.shadow.camera.right = d;
+    sunLight.shadow.camera.top = d;
+    sunLight.shadow.camera.bottom = -d;
+    scene.add(sunLight);
+
+    // Soleil visible au loin
+    const sunMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(7.5, 24, 24),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a, fog: false })
+    );
+    sunMesh.position.set(0, 9.5, -110);
+    scene.add(sunMesh);
+
+    // Sol désertique & route
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(180, 220),
+      new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.95, metalness: 0.05 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.z = -55;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    const road = new THREE.Mesh(
+      new THREE.PlaneGeometry(9.2, 220),
+      new THREE.MeshStandardMaterial({ color: 0x3a1912, roughness: 0.88 })
+    );
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(0, 0.02, -55);
+    road.receiveShadow = true;
+    scene.add(road);
+
+    // Marquages défilants de la piste
+    const stripes = [];
+    const stripeGeo = new THREE.BoxGeometry(0.28, 0.04, 3.2);
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, emissive: 0x451a03, roughness: 0.6 });
+    for (let i = 0; i < 18; i++) {
+      const m = new THREE.Mesh(stripeGeo, stripeMat);
+      m.position.set(0, 0.04, -i * 6.5);
+      scene.add(m);
+      stripes.push(m);
+    }
+
+    // Parois de canyon & cactus en parallaxe
+    const canyonProps = [];
+    const mesaGeo = new THREE.CylinderGeometry(3.2, 6.5, 16, 6);
+    const mesaMat = new THREE.MeshStandardMaterial({ color: 0x4a1922, roughness: 0.95 });
+    const cactusGeo = new THREE.CylinderGeometry(0.32, 0.38, 3.2, 8);
+    const cactusMat = new THREE.MeshStandardMaterial({ color: 0x1f3a24, roughness: 0.9 });
+
+    for (let i = 0; i < 24; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const isMesa = i % 3 === 0;
+      const mesh = new THREE.Mesh(isMesa ? mesaGeo : cactusGeo, isMesa ? mesaMat : cactusMat);
+      const z = -i * 6.8;
+      const x = side * (isMesa ? 14 + (i % 4) * 2.5 : 6.4 + (i % 3) * 1.4);
+      mesh.position.set(x, isMesa ? 7.5 : 1.6, z);
+      mesh.scale.setScalar(isMesa ? 0.8 + (i % 3) * 0.35 : 0.85 + (i % 2) * 0.3);
+      mesh.castShadow = !isMesa;
+      scene.add(mesh);
+      canyonProps.push({ mesh, isMesa, side });
+    }
+
+    // Construction de Zorro + Cheval articulé
+    const player = new THREE.Group();
+    const horseMat = new THREE.MeshStandardMaterial({ color: 0x14141a, roughness: 0.55, metalness: 0.15 });
+    const capeMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.65, side: THREE.DoubleSide });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0x713f12, roughness: 0.35 });
+
+    const horseBody = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.9, 2.3), horseMat);
+    horseBody.position.set(0, 1.35, 0);
+    horseBody.castShadow = true;
+    player.add(horseBody);
+
+    const horseNeck = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.15, 0.7), horseMat);
+    horseNeck.position.set(0, 2.0, -1.15);
+    horseNeck.rotation.x = 0.45;
+    horseNeck.castShadow = true;
+    player.add(horseNeck);
+
+    const legs = [];
+    const legGeo = new THREE.BoxGeometry(0.24, 1.1, 0.24);
+    for (const [lx, lz] of [[-0.38, -0.82], [0.38, -0.82], [-0.38, 0.82], [0.38, 0.82]]) {
+      const leg = new THREE.Mesh(legGeo, horseMat);
+      leg.position.set(lx, 0.55, lz);
+      leg.castShadow = true;
+      player.add(leg);
+      legs.push(leg);
+    }
+
+    const riderTorso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.92, 0.55), horseMat);
+    riderTorso.position.set(0, 2.25, 0.08);
+    riderTorso.castShadow = true;
+    player.add(riderTorso);
+
+    const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.08, 18), horseMat);
+    hatBrim.position.set(0, 2.95, 0.08);
+    player.add(hatBrim);
+
+    const hatCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.38, 0.42, 16), horseMat);
+    hatCrown.position.set(0, 3.16, 0.08);
+    player.add(hatCrown);
+
+    const cape = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 1.35, 4, 4), capeMat);
+    cape.position.set(0, 2.05, 0.68);
+    cape.rotation.x = 0.35;
+    player.add(cape);
+
+    // Arc lumineux du fouet
+    const whipArc = new THREE.Mesh(
+      new THREE.TorusGeometry(2.3, 0.09, 10, 28, Math.PI * 1.15),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a })
+    );
+    whipArc.position.set(0, 2.4, -1.3);
+    whipArc.rotation.x = -Math.PI * 0.45;
+    whipArc.visible = false;
+    player.add(whipArc);
+
+    scene.add(player);
+
+    // Pool d'obstacles 3D (gardes & tonneaux)
+    const barrelGeo = new THREE.CylinderGeometry(0.78, 0.78, 1.55, 14);
+    const barrelMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.78 });
+    const guardBodyGeo = new THREE.BoxGeometry(0.95, 1.65, 0.72);
+    const guardMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.6 });
+    const hitMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04, roughness: 0.3 });
+
+    const obstacles = [];
+    for (let i = 0; i < 24; i++) {
+      const group = new THREE.Group();
+      const barrel = new THREE.Mesh(barrelGeo, barrelMat.clone());
+      barrel.position.y = 0.78;
+      barrel.castShadow = true;
+      group.add(barrel);
+
+      const guard = new THREE.Mesh(guardBodyGeo, guardMat.clone());
+      guard.position.y = 0.92;
+      guard.castShadow = true;
+      group.add(guard);
+
+      group.visible = false;
+      scene.add(group);
+      obstacles.push({
+        group, barrel, guard,
+        active: false, kind: 'barrel', lane: 0, z: -90, hit: false
+      });
+    }
+
+    // Pool de particules 3D
+    const particleGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
+    const particles = [];
+    for (let i = 0; i < 90; i++) {
+      const mesh = new THREE.Mesh(particleGeo, goldMat.clone());
+      mesh.visible = false;
+      scene.add(mesh);
+      particles.push({ mesh, active: false, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
+    }
+
+    function spawnParticles(pos, count, colorHex, speed = 7) {
+      let n = 0;
+      for (const p of particles) {
+        if (!p.active) {
+          p.active = true;
+          p.mesh.visible = true;
+          p.mesh.position.copy(pos);
+          p.mesh.material.color.setHex(colorHex);
+          const a = Math.random() * Math.PI * 2;
+          const v = speed * (0.4 + Math.random() * 0.8);
+          p.vx = Math.cos(a) * v;
+          p.vy = Math.abs(Math.sin(a)) * v + 2.5;
+          p.vz = (Math.random() - 0.5) * v;
+          p.maxLife = 0.25 + Math.random() * 0.35;
+          p.life = p.maxLife;
+          if (++n >= count) break;
+        }
+      }
+    }
+
+    function spawnObstacle() {
+      const o = obstacles.find(item => !item.active);
+      if (!o) return;
+      o.active = true;
+      o.hit = false;
+      o.kind = Math.random() < 0.48 ? 'guard' : 'barrel';
+      o.lane = (Math.random() * 2 - 1) * 3.4;
+      o.z = -78;
+      o.group.visible = true;
+      o.group.position.set(o.lane, 0, o.z);
+      o.barrel.visible = o.kind === 'barrel';
+      o.guard.visible = o.kind === 'guard';
+      o.barrel.material.color.setHex(0x7c2d12);
+      o.guard.material.color.setHex(0x1d4ed8);
+    }
+
+    // État du jeu
+    let running = false, pts = 0, dist = 0, speedMult = 1;
+    let laneX = 0, targetLaneX = 0, jumpY = 0, jumpV = 0;
+    let whipT = 0, whipCooldown = 0, spawnAcc = 0, gallop = 0, shakeT = 0;
+    const keys = new Set();
+
+    function triggerJump() {
+      if (running && jumpY <= 0.01) {
+        jumpV = 11.5;
+        spawnParticles(new THREE.Vector3(player.position.x, 0.3, player.position.z), 10, 0xfed7aa, 4.5);
+      }
+    }
+
+    function triggerWhip() {
+      if (running && whipCooldown <= 0) {
+        whipT = 0.22;
+        whipCooldown = 0.28;
+      }
+    }
+
+    function startGame() {
+      pts = 0; dist = 0; speedMult = 1;
+      laneX = 0; targetLaneX = 0; jumpY = 0; jumpV = 0;
+      whipT = 0; whipCooldown = 0; spawnAcc = 0; shakeT = 0;
+      for (const o of obstacles) { o.active = false; o.group.visible = false; }
+      for (const p of particles) { p.active = false; p.mesh.visible = false; }
+      running = true;
+      overlay.classList.add('hidden');
+      ptsEl.textContent = '0';
+      dstEl.textContent = '0 m';
+      spdEl.textContent = '100%';
+    }
+
+    document.getElementById('startBtn').addEventListener('click', startGame);
+
+    window.addEventListener('keydown', (e) => {
+      keys.add(e.code);
+      if (e.code === 'Enter' && !running) startGame();
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') { e.preventDefault(); triggerJump(); }
+      if (e.code === 'KeyF' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') triggerWhip();
+    });
+    window.addEventListener('keyup', (e) => keys.delete(e.code));
+
+    canvas.addEventListener('mousemove', (e) => {
+      if (!running) return;
+      targetLaneX = ((e.clientX / window.innerWidth) - 0.5) * 7.6;
+    });
+    canvas.addEventListener('mousedown', (e) => {
+      if (!running) return;
+      if (e.button === 0) triggerWhip();
+      if (e.button === 2) triggerJump();
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    let last = performance.now(), fpsFrames = 0, fpsTimer = 0;
+
+    function animate(now) {
+      const rawDt = (now - last) / 1000;
+      const dt = Math.min(0.05, Math.max(0.001, rawDt));
+      last = now;
+
+      fpsFrames++; fpsTimer += rawDt;
+      if (fpsTimer >= 0.5) {
+        fpsEl.textContent = `${Math.round(fpsFrames / fpsTimer)} FPS`;
+        fpsFrames = 0; fpsTimer = 0;
+      }
+
+      if (running) {
+        speedMult = Math.min(2.2, 1 + dist / 1800);
+        const worldSpeed = 24 * speedMult;
+        dist += dt * worldSpeed;
+        gallop += dt * 16 * speedMult;
+        spawnAcc += dt * speedMult;
+
+        if (keys.has('ArrowLeft') || keys.has('KeyA') || keys.has('KeyQ')) targetLaneX = Math.max(-3.8, targetLaneX - dt * 14);
+        if (keys.has('ArrowRight') || keys.has('KeyD')) targetLaneX = Math.min(3.8, targetLaneX + dt * 14);
+        targetLaneX = Math.max(-3.8, Math.min(3.8, targetLaneX));
+        laneX += (targetLaneX - laneX) * (1 - Math.exp(-15 * dt));
+
+        if (jumpV !== 0 || jumpY > 0) {
+          jumpY += jumpV * dt;
+          jumpV -= 30 * dt;
+          if (jumpY <= 0) { jumpY = 0; jumpV = 0; }
+        }
+
+        if (whipT > 0) whipT = Math.max(0, whipT - dt);
+        if (whipCooldown > 0) whipCooldown = Math.max(0, whipCooldown - dt);
+        if (shakeT > 0) shakeT = Math.max(0, shakeT - dt);
+
+        if (spawnAcc > 0.78) { spawnAcc = 0; spawnObstacle(); }
+
+        for (const s of stripes) {
+          s.position.z += worldSpeed * dt;
+          if (s.position.z > 12) s.position.z -= 117;
+        }
+        for (const c of canyonProps) {
+          c.mesh.position.z += worldSpeed * dt;
+          if (c.mesh.position.z > 14) c.mesh.position.z -= 163.2;
+        }
+
+        for (const o of obstacles) {
+          if (!o.active) continue;
+          o.z += worldSpeed * dt;
+          o.group.position.z = o.z;
+
+          if (!o.hit && o.z > -1.3 && o.z < 1.3 && Math.abs(o.lane - laneX) < 1.25) {
+            if (o.kind === 'guard' && whipT > 0) {
+              o.hit = true;
+              pts += 150;
+              shakeT = 0.14;
+              o.guard.material.color.setHex(0xfacc15);
+              spawnParticles(new THREE.Vector3(o.lane, 1.3, o.z), 18, 0xfacc15, 8);
+            } else if (o.kind === 'barrel' && jumpY < 1.15) {
+              running = false;
+              shakeT = 0.35;
+              spawnParticles(player.position, 28, 0xef4444, 9);
+              titleTxt.textContent = 'CHUTE !';
+              subTxt.textContent = `Score final : ${pts} pts · Distance : ${Math.floor(dist)} m`;
+              overlay.classList.remove('hidden');
+            }
+          }
+
+          if (o.z > 10) { o.active = false; o.group.visible = false; }
+        }
+
+        ptsEl.textContent = String(pts);
+        dstEl.textContent = `${Math.floor(dist)} m`;
+        spdEl.textContent = `${Math.round(speedMult * 100)}%`;
+      }
+
+      // Animation Zorro & cheval
+      player.position.set(laneX, jumpY + (jumpY > 0 ? 0 : Math.abs(Math.sin(gallop)) * 0.16), 0);
+      player.rotation.z = (laneX - targetLaneX) * -0.06;
+      legs[0].rotation.x = Math.sin(gallop) * 0.65;
+      legs[1].rotation.x = -Math.sin(gallop) * 0.65;
+      legs[2].rotation.x = -Math.sin(gallop) * 0.65;
+      legs[3].rotation.x = Math.sin(gallop) * 0.65;
+      cape.rotation.x = 0.35 + Math.sin(gallop * 1.4) * 0.22;
+      whipArc.visible = whipT > 0;
+      if (whipT > 0) whipArc.rotation.z = (1 - whipT / 0.22) * Math.PI * 1.6;
+
+      // Particules
+      for (const p of particles) {
+        if (!p.active) continue;
+        p.life -= dt;
+        if (p.life <= 0) { p.active = false; p.mesh.visible = false; continue; }
+        p.vy -= 18 * dt;
+        p.mesh.position.x += p.vx * dt;
+        p.mesh.position.y += p.vy * dt;
+        p.mesh.position.z += p.vz * dt;
+        p.mesh.scale.setScalar(Math.max(0.01, p.life / p.maxLife));
+      }
+
+      // Caméra + léger shake
+      const shakeMag = shakeT > 0 ? shakeT * 0.9 : 0;
+      camera.position.x = laneX * 0.45 + (Math.random() - 0.5) * shakeMag;
+      camera.position.y = 4.4 + (Math.random() - 0.5) * shakeMag;
+      camera.lookAt(laneX * 0.25, 1.4, -18);
+
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
+    }
+
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
